@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Window Mockup Tool</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #0a0a0a; color: #e5e5e5; font-family: system-ui, -apple-system, sans-serif; }
+  #app { display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 16px 20px; background: #111; border-bottom: 1px solid #222; display: flex; align-items: center; justify-content: center; gap: 0; flex-wrap: nowrap; }
+  .step { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 0 16px; position: relative; }
+  .step:not(:last-child)::after { content: ''; position: absolute; right: 0; top: 50%; transform: translateY(-50%); height: 28px; width: 1px; background: rgba(255,255,255,0.25); }
+  .step-num { background: #fff; color: #000; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; flex-shrink: 0; }
+  #colorways { display: flex; gap: 4px; flex-wrap: nowrap; align-items: center; }
+  .swatch { width: 30px; height: 30px; border-radius: 5px; cursor: pointer; border: 2px solid transparent; background-size: cover; background-position: center; flex-shrink: 0; }
+  .swatch.active { border-color: #3b82f6; }
+  button { background: #3b82f6; color: white; border: none; padding: 7px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+  button:hover { background: #2563eb; }
+  button.secondary { background: #333; }
+  button.secondary:hover { background: #444; }
+  #canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 12px; }
+  canvas { max-width: 100%; max-height: 100%; object-fit: contain; cursor: grab; border-radius: 6px; box-shadow: 0 8px 32px rgba(0,0,0,0.6); }
+  canvas:active { cursor: grabbing; }
+  input[type="file"] { font-size: 13px; }
+  a { color: #60a5fa; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .note { font-size: 11px; color: #888; max-width: 220px; line-height: 1.3; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="step">
+      <span class="step-num">1</span>
+      <div>
+        Find a licensed image<br>
+        <a href="https://greshamsmith.openasset.com" target="_blank">greshamsmith.openasset.com</a> or 
+        <a href="https://stock.adobe.com" target="_blank">stock.adobe.com</a>
+        <div class="note">Do not use copyrighted images found online. Personally captured images are OK.</div>
+      </div>
+    </div>
+    <div class="step">
+      <span class="step-num">2</span>
+      <label>Upload <input type="file" id="bgInput" accept="image/*"></label>
+    </div>
+    <div class="step">
+      <span class="step-num">3</span>
+      <span>Drag to position · Scroll to scale</span>
+    </div>
+    <div class="step">
+      <span class="step-num">4</span>
+      <div id="colorways"></div>
+    </div>
+    <div class="step">
+      <span class="step-num">5</span>
+      <button id="download">Download JPEG</button>
+      <button id="reset" class="secondary">Reset</button>
+    </div>
+  </header>
+  <div id="canvas-wrap">
+    <canvas id="canvas" width="1920" height="1080"></canvas>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+const wrap = document.getElementById('canvas-wrap');
+
+const OVERLAY_URL = 'overlay2.png';
+const COLORWAY_COUNT = 12;
+const COLORWAY_FILES = Array.from({length: COLORWAY_COUNT}, (_, i) => 
+  String(i + 1).padStart(2, '0') + '.png'
+);
+
+const LOGO = { x: 1420, y: 194, w: 529, h: 565 };
+const WINDOW = { x: 0, y: 137, w: 1204, h: 942 };
+
+let overlayImg = new Image();
+let colorwayImgs = new Array(COLORWAY_COUNT);
+let currentColorway = 0;
+let userImg = null;
+let scale = 1;
+let offsetX = 0;
+let offsetY = 0;
+let isDragging = false;
+let lastX = 0, lastY = 0;
+
+const colorwaysEl = document.getElementById('colorways');
+COLORWAY_FILES.forEach((file, i) => {
+  const div = document.createElement('div');
+  div.className = 'swatch' + (i === 0 ? ' active' : '');
+  div.style.backgroundImage = `url(${file})`;
+  div.title = `Colorway ${i + 1}`;
+  div.onclick = () => {
+    currentColorway = i;
+    document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+    div.classList.add('active');
+    render();
+  };
+  colorwaysEl.appendChild(div);
+});
+
+overlayImg.onload = () => {
+  canvas.width = overlayImg.width;
+  canvas.height = overlayImg.height;
+  fitCanvas();
+  render();
+};
+overlayImg.src = OVERLAY_URL;
+
+COLORWAY_FILES.forEach((file, i) => {
+  const img = new Image();
+  img.onload = () => { colorwayImgs[i] = img; if (i === 0) render(); };
+  img.onerror = () => {};
+  img.src = file;
+});
+
+function fitCanvas() {
+  const maxW = wrap.clientWidth - 24;
+  const maxH = wrap.clientHeight - 24;
+  const ratio = Math.min(maxW / canvas.width, maxH / canvas.height);
+  canvas.style.width = (canvas.width * ratio) + 'px';
+  canvas.style.height = (canvas.height * ratio) + 'px';
+}
+window.addEventListener('resize', fitCanvas);
+
+function render() {
+  ctx.fillStyle = '#111';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (userImg) {
+    const imgAspect = userImg.width / userImg.height;
+    const winAspect = WINDOW.w / WINDOW.h;
+    let drawW, drawH, drawX, drawY;
+    if (imgAspect > winAspect) {
+      drawH = WINDOW.h * scale;
+      drawW = drawH * imgAspect;
+    } else {
+      drawW = WINDOW.w * scale;
+      drawH = drawW / imgAspect;
+    }
+    drawX = WINDOW.x + offsetX + (WINDOW.w * scale - drawW) / 2;
+    drawY = WINDOW.y + offsetY + (WINDOW.h * scale - drawH) / 2;
+    ctx.drawImage(userImg, drawX, drawY, drawW, drawH);
+  }
+
+  const logo = colorwayImgs[currentColorway];
+  if (logo) ctx.drawImage(logo, LOGO.x, LOGO.y, LOGO.w, LOGO.h);
+  if (overlayImg.complete) ctx.drawImage(overlayImg, 0, 0);
+}
+
+document.getElementById('bgInput').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    userImg = img;
+    scale = 1;
+    offsetX = 0;
+    offsetY = 0;
+    render();
+  };
+  img.src = URL.createObjectURL(file);
+});
+
+canvas.addEventListener('mousedown', e => { isDragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener('mouseup', () => isDragging = false);
+window.addEventListener('mousemove', e => {
+  if (!isDragging || !userImg) return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = canvas.width / rect.width;
+  const sy = canvas.height / rect.height;
+  offsetX += (e.clientX - lastX) * sx;
+  offsetY += (e.clientY - lastY) * sy;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  render();
+});
+
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (!userImg) return;
+  scale *= e.deltaY < 0 ? 1.06 : 0.94;
+  render();
+}, { passive: false });
+
+document.getElementById('reset').addEventListener('click', () => {
+  userImg = null;
+  scale = 1;
+  offsetX = 0;
+  offsetY = 0;
+  currentColorway = 0;
+  document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+  document.querySelector('.swatch')?.classList.add('active');
+  document.getElementById('bgInput').value = '';
+  render();
+});
+
+document.getElementById('download').addEventListener('click', () => {
+  const link = document.createElement('a');
+  link.download = 'mockup.jpg';
+  link.href = canvas.toDataURL('image/jpeg', 0.92);
+  link.click();
+});
+</script>
+</body>
+</html>
